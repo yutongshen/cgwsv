@@ -1,0 +1,16 @@
+[package]
+name = "client"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+wasm-bindgen = "=0.2.130"
+web-sys = { version = "0.3", features = ["HtmlAudioElement", "HtmlMediaElement", "TextMetrics", "CanvasRenderingContext2d", "HtmlCanvasElement", "HtmlImageElement", "DomRect", "MouseEvent", "PointerEvent", "KeyboardEvent", "Location", "Window", "Document", "Element", "EventTarget", "HtmlInputElement", "WebSocket", "MessageEvent", "Event"] }
+wire.workspace = true
+serde_json.workspace = true
+
+js-sys = "0.3"

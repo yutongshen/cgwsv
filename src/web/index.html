@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-Hant"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>魔力寶貝</title><link rel="stylesheet" href="game.css">
+</head><body><main>
+<canvas id="game" width="640" height="480" tabindex="0" aria-label="魔力寶貝遊戲畫面"></canvas>
+<form id="login" aria-label="帳號登入" hidden>
+<input id="account" aria-label="帳號" autocomplete="username" required>
+<input id="password" aria-label="密碼" type="password" autocomplete="current-password" required>
+<input id="submit" type="submit" value="登入" hidden disabled>
+</form>
+<input id="character-name" aria-label="角色名稱" autocomplete="off" hidden>
+<p id="status" role="status">載入遊戲中…</p></main>
+<script type="application/json" id="audio-catalog">
+</script>
+<script type="module">
+import('./pkg/client.js').then(module=>module.default()).catch(()=>document.querySelector('#status').textContent='遊戲程式載入失敗，請重新整理。');
+</script></body></html>

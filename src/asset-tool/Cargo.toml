@@ -1,0 +1,12 @@
+[package]
+name = "asset-tool"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "asset-tool"
+path = "main.rs"
+
+[dependencies]
+sha1 = "0.10"
+serde_json.workspace = true

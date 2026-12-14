@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>cgwsv｜開發手冊</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#f4f7f8;color:#192e36;font:1rem/1.85 "Microsoft JhengHei",sans-serif}main,header{max-width:1020px;margin:auto;padding:24px clamp(16px,4vw,48px)}header{border-bottom:1px solid #a9c0bc}a{color:#126451}nav{display:flex;flex-wrap:wrap;gap:8px 20px}h1{font-size:clamp(32px,6vw,60px);line-height:1.16}h2{margin-top:2rem;font-size:1.65rem}dl{background:white;border-top:3px solid #2c7867}dt{font-weight:bold;padding:15px 18px 0;color:#19463e}dd{margin:0;padding:4px 18px 15px;border-bottom:1px solid #d6e2e1;overflow-wrap:anywhere}pre{overflow:auto;background:#19333c;color:#daf3e9;padding:16px}section{scroll-margin-top:15px}</style></head>
+<body><header><a href="index.html">CrossGate 架構總覽</a></header><main><h1>cgwsv 開發手冊</h1><nav><a href="#overview">系統全貌</a> <a href="#modules">模組與責任</a> <a href="#domains">遊戲功能分工</a> <a href="#encoding">編碼契約</a> <a href="#cache">Chrome 快取</a> <a href="#layout">目錄樹</a> <a href="#branch">分支與流程</a> <a href="#rules">型別、錯誤與非同步</a> <a href="#acceptance">交付驗收</a> <a href="#review">檢討與授權</a></nav>
+<section id="overview">
+<h2>系統全貌與開發基準</h2>
+<p>本頁是 cgwsv 開發主規格。每次開發或擴充先讀完全冊。遇到阻礙時適用文末的停工、討論與許可流程。專案目標是讓桌機和手機 Chrome 玩家使用既有帳號，與原版客戶端在同一個 cgrsv 世界遊玩。</p>
+<p>工作區包含 cgwsv 伺服器、client 瀏覽器端、wire 共用型別與 asset-tool 素材工具。現行檔案位置及建置方式見<a href="#layout">工作區目錄</a>。</p>
+<ol>
+<li><strong>瀏覽器載入。</strong> HTTPS 取得遊戲入口、Wasm 和素材。src/web/ 提供 HTML 表單與啟動碼；client 啟動後管理玩家操作、畫面與狀態。</li>
+<li><strong>連線與登入。</strong> client 與 gateway 建立 WSS，雙方以 wire 定義的版本、指令、事件交換 UTF-8 JSON。gateway 為這位玩家建立一條 TCP 連線，依上游支援模式協商或使用 Big5，再執行握手、登入與選角。登入失敗只影響當事玩家。</li>
+<li><strong>入場與移動。</strong> map 接受入場資料，assets 載入地圖資源。玩家點地經 input、projection、transport 到 session、legacy，最後由 cgrsv 判定。位置回報經 legacy、wire 回到 scene，render 據此更新角色及鏡頭。</li>
+<li><strong>離場與重連。</strong> 任一端離線、逾時或持續滿載時，session 結束兩端收送並釋放連線；UI 提示重新登入。重連建立新 session，清除舊場景並重新取得玩家狀態。</li>
+<li><strong>離線素材流程。</strong> asset-tool 讀取 H:\CrossGate 素材與專案覆寫，輸出網頁索引與圖集。cgrsv 擁有帳號、資料庫與規則；gateway 的上游位址由部署設定指定。</li>
+</ol>
+</section>
+<section id="modules">
+<h2>模組與責任</h2><p>以下列出四個套件的責任與後續模組規劃。crate 代表可獨立編譯的邊界，雙冒號後的名稱代表 crate 內部模組。依功能落地建立模組。</p>
+<pre aria-label="模組資料流">Chrome   input → transport ── WSS ── gateway::session
+                                           ↕
+                                     gateway::legacy ── TCP ── cgrsv
+Chrome   transport → state → render
+                               ↑
+CrossGate → asset-tool → 索引與圖集 → assets</pre>
+<dl>
+<dt>gateway::http / config</dt>
+<dd>提供靜態資源與 WebSocket 升級。啟動時驗證上游位址、逾時與佇列上限；把設定傳給 session。</dd>
+<dt>gateway::session</dt>
+<dd>每位玩家各有一個 session，管理連線階段、TCP 所有權、收送順序及關閉。決定此刻允許的操作，將指令交給 legacy 編碼。</dd>
+<dt>gateway::legacy</dt>
+<dd>處理 TCP 分幀、Big5、base-62、跳脫與 opcode。將原版訊息轉成 wire 事件。保留未讀完的資料，清楚區分等待更多位元組與格式錯誤。</dd>
+<dt>wire</dt>
+<dd>client 與 gateway 共用的版本、指令、事件與可顯示錯誤碼。型別只描述資料，保持可在原生及 Wasm 目標編譯。</dd>
+<dt>client::transport / state</dt>
+<dd>transport 收送 wire 訊息。state 按事件更新登入頁、角色清單、地圖與可見物件。換圖時以入場世代識別過期回應；角色最終位置以 cgrsv 回報為準。</dd>
+<dt>client::input / projection</dt>
+<dd>滑鼠與觸控共用點地流程。projection 擁有畫面與地圖格的雙向換算；input 傳入鏡頭和縮放後取得目標格，render 使用同一套轉換。</dd>
+<dt>client::ui / render</dt>
+<dd>登入與選角共用 Rust/Wasm Canvas 2D 繪圖及命中測試。以本機原版客戶區為校準基準，這兩幕使用 640 × 480 遊戲座標，滑鼠與觸控均依畫布顯示範圍反算座標。帳密輸入使用原生 HTML 欄位，位置從相同座標換算。登入狀態提示同步提供輔助技術讀取。攻略截圖只作輔助。</dd>
+<dd>ui 管理帳密表單、選角、提示與焦點。render 從 state 讀取快照、鏡頭與素材幀，在 Canvas 畫地面、物件與角色。動畫進度屬於顯示狀態。</dd>
+<dt>client::assets / asset-tool</dt>
+<dd>離線 Rust 工具依原版編號套用覆寫，輸出同版本的圖集與索引。瀏覽器 assets 依編號載入、快取並回報缺圖。兩端透過索引格式交換資料。</dd>
+<dt>依賴和資料所有權</dt>
+<dd>編譯依賴為 client → wire ← gateway。asset-tool 走離線檔案流程。帳號、碰撞、可見性、物品與戰鬥由 cgrsv 裁決。新增功能時先追蹤輸入、權威回應與畫面更新，再決定修改哪些模組。</dd>
+</dl>
+</section>
+<section id="domains">
+<h2>功能分工與資料所有權</h2>
+<p>四個 crate 解決編譯與部署問題。玩家功能則橫跨三層：gateway::legacy 解讀封包，wire 定義具名事件與操作，client 依功能維護畫面狀態。下列名稱是預定模組，依里程碑建立。每個事件依語意分派，TCP 讀寫、重連與日誌仍由共通層負責。</p>
+<dl>
+<dt>character｜登入後的角色資料</dt>
+<dd>從 char、allocation 等協定取得角色清單、目前角色 ID、能力與狀態更新。client::character 擁有選角資料與本人的角色面板。登入階段歸 session；本人及他人在地圖上的位置統一讀 scene。</dd>
+<dt>map 與 scene｜地圖、移動及視野</dt>
+<dd>map 管樓層、地圖塊與切換世代；scene 按可見物件 ID 保存人物、寵物、NPC 與地面物的座標、方向、外觀及出入場。點地經 input、projection 產生移動要求；收到 map 或 object 更新才修改權威位置的本地副本。換圖清舊視野，碰撞與可見性由 cgrsv 判定。</dd>
+<dt>pet｜玩家持有的寵物</dt>
+<dd>pet 維護寵物欄位、能力、技能與顯示狀態。改名或調換欄位後依 cgrsv 回應刷新。寵物走進視野可僅有外觀資料；不得由名稱或畫面位置推算牠屬於哪個寵物欄位。</dd>
+<dt>npc｜互動與對話</dt>
+<dd>NPC 出現在地圖時由 scene 繪出。玩家點選後，依協定送出互動意圖，npc 保存伺服器傳回的視窗、文字、選項與回覆所需識別資料。關窗、換圖或離線清除舊對話。腳本執行、獎勵與選項合法性由 cgrsv 判定。</dd>
+<dt>item、battle 與其他功能｜分期接入</dt>
+<dd>item 管持有道具、欄位與裝備畫面；地上的道具屬 scene。battle 管戰場位置、指令選擇與演出順序。party、chat、trade 等依各自生命週期承接事件。交易或戰鬥造成背包更新時，由 item 套用權威結果，避免兩套數量帳。</dd>
+<dt>第一版與驗收</dt>
+<dd>先做 character 選角、map 入場、scene 可見物件與雙方移動。驗收同一物件移動、離場、換圖均無殘影。寵物管理、NPC 對話與戰鬥依後續範圍實作；可先顯示地圖上的外觀。拆模組以獨立狀態、操作或生命週期為條件，共用動畫與圖集依素材編號查找。</dd>
+</dl>
+</section>
+<section id="encoding">
+<h2>cgwsv ↔ cgrsv 文字編碼契約</h2>
+<dl>
+<dt>現況｜瀏覽器 UTF-8，上游 Big5</dt>
+<dd>cgrsv 的 src/util/packet.rs 先按 LF 取完整列、移除可選 CR，再用 BIG5.decode 解碼。src/net/event_loop.rs 在寫入時將 session 的文字轉 Big5，部分寫入則保留已編碼的剩餘位元組。src/protocol/misc.rs 的 Or / LOh 只回送 token，無法證明對端支援 UTF-8。</dd>
+<dt>建議契約｜同一 TCP 埠，以首個完整封包決定編碼</dt>
+<dd>cgwsv 在登入前單獨送 ASCII 控制列，<code>cgws 1 UTF8</code> 加 LF。cgrsv 完整比對後，為該 session 固定雙向 UTF-8，依序送出 ASCII 確認列 <code>cgrs 1 UTF8</code> 加 LF。cgwsv 收到完整且相符的確認後才送原有握手與登入。控制字區分大小寫。版本 1 與 UTF8 欄位是本版契約提案。普通首列原樣交給 Big5 流程；保留控制字的未知版本、畸形要求或後續重複協商視為協定錯誤。協商只選編碼，所有登入與授權照常。</dd>
+<dt>實作位置｜分幀後、文字解碼前</dt>
+<dd>src/net/event_loop.rs 的 dispatch_one_turn 會先解析一批封包才呼叫 Lua 與 handler。首列要在 rx_buf 取出完整列時辨識，逐連線定案後再解碼後面的列。控制列由傳輸層消耗，確認回覆排在任何遊戲輸出之前；寫出時用該連線選定的編碼，部分寫入沿用待送位元組。</dd>
+<dt>封包規則與相容字集</dt>
+<dd>切換只影響文字與位元組的轉換。LF 分幀、欄位跳脫及 base-62 保持一致。UTF-8 在收齊整列後嚴格驗證，無效資料視為協定錯誤並關閉該連線。字元可傳輸和能在原版顯示是兩個決策：例如 src/protocol/stall.rs 仍以 Big5 位元組數限制攤名與說明。建議首版對跨端可見、可編輯的文字沿用各欄原有限制，於 cgrsv 寫入前明確回報不可用字元；逐欄確認後再擴大 Unicode 支援。</dd>
+<dt>部署與驗收</dt>
+<dd>先部署支援協商的 cgrsv，再啟用 cgwsv 的協商模式。舊服未確認、回覆不符或逾時時關閉連線並顯示不相容原因；相容舊服可明確選 Big5 並重連。驗收控制列分段、同次讀取多列、確認部分寫入、重複協商、繁中雙向往返及原版與網頁玩家同場。</dd>
+</dl>
+</section>
+<section id="cache">
+<h2>Chrome 的素材與狀態快取</h2>
+<dl>
+<dt>圖集、音效、Wasm、CSS 與啟動 JS</dt>
+<dd>由 asset-tool 或前端建置步驟產生含內容雜湊的 URL。gateway::http 對公開且具雜湊的資源送出 Cache-Control: public, max-age=31536000, immutable。玩家再次開啟遊戲時，Chrome 可直接使用仍有效的本機副本。圖集按場景或用途分包，調整一隻角色的圖像只更新受影響的包與索引。</dd>
+<dt>入口、圖集索引與發版</dt>
+<dd>index.html 與固定網址的版本清單使用 Cache-Control: no-cache 與 ETag，未變更可回 304。先上傳新圖集和版本化索引，再切換入口清單；保留上一版檔案供開著的分頁使用。每次入場固定同一版索引。Chrome 清空快取後按需重取即可。</dd>
+<dt>遊戲期間的記憶體</dt>
+<dd>client::assets 合併同一素材的進行中請求，優先取可見圖幀，並按記憶體預算釋放久未使用的已解碼圖像。client::scene 暫存當次視野，背包、寵物、位置和對話依伺服器事件更新，重連重新取得。只有具明確版本的靜態地圖底圖才適用跨次快取。帳密與登入封包不得保存。</dd>
+<dt>何時採用額外儲存</dt>
+<dd>首版靠 HTTP 快取即可降低重訪的靜態流量。若日後需要讓玩家自行下載或移除地圖包，再評估 Cache Storage 保存版本化回應、IndexedDB 保存包版本與下載進度。手機可能因空間壓力清除資料，讀取落空就重新下載。快取不會降低每位在線玩家所需的遊戲 TCP 連線數。</dd>
+<dt>驗收</dt>
+<dd>用同一瀏覽器設定檔依序冷啟動、正常重訪、替換單一圖集、清空網站資料再登入。以 Chrome Network 與 gateway 存取紀錄比對傳輸位元組、304 及素材請求次數；另驗證舊分頁仍能載入其版本的素材。詳見 <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching">MDN HTTP 快取</a>及<a href="https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria">儲存配額與清除機制</a>。</dd>
+</dl></section>
+<section id="layout">
+<h2>工作區目錄與建置入口</h2>
+<p>從根目錄的 <code>src/main.rs</code> 進入伺服器程式。遊戲與素材工具的原始碼集中在 <code>src/</code>，依執行環境分成四個 Cargo 套件。根目錄的 <code>Cargo.toml</code> 同時定義工作區與伺服器套件。</p>
+<pre>cgwsv/
+├── Cargo.toml、Cargo.lock        工作區、伺服器依賴及鎖定版本
+├── AGENTS.md                    開工入口與檢討紀錄
+├── src/
+│   ├── main.rs                  cgwsv.exe 入口
+│   ├── gateway/
+│   │   ├── mod.rs               HTTP、WebSocket 與玩家連線生命週期
+│   │   └── legacy.rs            上游 TCP、UTF-8 協商與遊戲封包
+│   ├── client/                  Cargo.toml、lib.rs，瀏覽器端 Wasm
+│   │   ├── render.rs、render/    Canvas、選角、創角、長按操作
+│   │   └── audio.rs、playback.js 音效事件及瀏覽器播放
+│   ├── wire/                    Cargo.toml、lib.rs，雙端共用資料型別
+│   ├── asset-tool/              Cargo.toml、main.rs，音訊匯出與索引
+│   └── web/                     index.html、game.css
+├── assets/art/                  圖集、動畫與幀索引
+├── tools/                       建置與依賴準備腳本
+├── architecture-review/dist/    手冊與架構審查網站
+└── dist/game/                   部署用 HTML、CSS、Wasm、圖像及音訊</pre>
+<p>在專案根目錄執行 <code>cargo build</code> 會建置 <code>cgwsv</code>。完整網站由 <code>bash tools/build-login.sh</code> 建置，使用 <code>wasm32-unknown-unknown</code> 與 <code>wasm-bindgen</code>。腳本讀取 <code>src/web/</code>、<code>assets/art/</code> 和 CrossGate 音訊來源，組成 <code>dist/game/</code>；伺服器以此目錄提供網頁。</p>
+<p>新增模組時放在負責該功能的套件，子套件的入口直接放在套件目錄。素材覆寫依素材編號放在 <code>assets/overrides/</code>，有覆寫需求時建立。純邏輯測試放在模組旁，跨模組測試放在對應套件的 <code>tests/</code>。</p>
+</section>
+<section id="branch">
+<h2>分支與流程</h2><p>先判斷分支所表達的是封閉狀態、單一條件，還是多個各自成立的條件。分支數量本身不足以決定寫法。</p>
+
+<dl>
+<dt>match｜列舉所有狀態</dt>
+<dd>分派指令、連線階段或解碼結果時使用 match。對專案擁有的 enum 明列每個 variant，讓新增指令時編譯器指出遺漏。對外部開放值保留明確的 Unknown 處理。</dd>
+<dt>if / else｜一個判斷、兩種結果</dt>
+<dd>依布林條件或數值門檻選路徑，例如是否超過佇列上限。二選一的值直接寫成 if 表達式。else if 適合具優先順序的互斥範圍，測試剛好落在邊界的值。</dd>
+<dt>獨立 if｜兩件事都可能發生</dt>
+<dd>同一幀可能同時需要更新鏡頭與重畫提示，各自判斷。若事件必須互斥，改由一個 enum 表示，避免多個旗標產生矛盾組合。</dd>
+<dt>if let / matches!｜只關心一種模式</dt>
+<dd>例如素材已在快取才更新使用時間，可用 if let Some(entry) 取值。僅需布林答案時用 matches!。若其他分支代表協定錯誤，應明確回報。</dd>
+<dt>let … else / ?｜提前結束</dt>
+<dd>缺少必要狀態就無法繼續時，用 let Some(map) = … else { return … }; 拉平主流程。下層 Result 的錯誤處置相同時用 ?；需要重試、轉譯或清理時明列對應行為。</dd>
+<dt>for / iterator｜看副作用與中止條件</dt>
+<dd>純資料投影用 map、filter、collect。涉及依序寫入、部分完成、提早跳出或多次狀態更新時使用 for。串接後若要反覆回頭找副作用，就拆成具名步驟。</dd>
+</dl><pre><code>// enum 的每一種結果都有不同處置
+match decoder.next_frame()? {
+    FrameRead::Complete(frame) =&gt; session.receive(frame),
+    FrameRead::Incomplete =&gt; Ok(()),
+}
+
+// 數值上限只需要一道檢查
+if queued_bytes &gt; max_queued_bytes {
+    return Err(SessionError::QueueFull);
+}</code></pre>
+</section>
+<section id="rules">
+<h2>型別、錯誤與非同步</h2><p>以封包解碼、連線與繪圖的實際失敗模式選擇寫法。</p>
+
+<dl>
+<dt>Option / Result</dt>
+<dd>查找尚未載入的圖幀可回傳 Option。無效編碼、版本衝突或 I/O 失敗用 Result；只有呼叫端確實需要區分「不存在」與「讀取失敗」時使用 Result&lt;Option&lt;T&gt;, E&gt;。</dd>
+<dt>列舉、結構與 ID</dt>
+<dd>互斥階段用 enum，將該階段才有效的資料放進 variant；同時存在的欄位用 struct。容易傳錯的角色 ID、素材 ID 或座標系統使用不同型別；單位寫入型別或欄名。</dd>
+<dt>借用與配置</dt>
+<dd>只讀資料優先借用 &amp;str 或 &amp;[u8]。跨 task、加入輸出佇列或快取時移交所有權。只在需要共同擁有時使用 Arc。每幀或每封包的 clone 與配置應能說明生命週期或量測依據。</dd>
+<dt id="visibility">可見性｜誰需要呼叫這個介面？</dt>
+<dd>模組、型別、方法與結構欄位從私有開始。父模組需要的解碼函式可用 pub(super)；跨同一 crate 的多個分支才用 pub(crate)。其他 crate 需要的契約才經公開路徑提供 pub，例如 wire::ClientCommand。即使型別公開，涉及狀態一致性的欄位仍由具名方法管理。模組內測試可透過子模組存取私有實作。</dd>
+<dt>可變性｜誰需要在原處更新哪份資料？</dt>
+<dd>計算與查詢先用 let、&amp;T、&amp;self；二選一的值可直接用 if 或 match 表達式初始化。只有重新賦值或需要可變借用時才加 mut。收包緩衝區追加位元組、scene 套用移動事件及 assets 更新快取都適合直接修改。方法優先接收實際要改的狀態，讓可變借用在該操作完成時結束。避免為消除 mut 複製整張地圖，或把原本單一擁有者的狀態包進 RefCell、Mutex。</dd>
+<dt id="functions">函式責任與共用條件</dt>
+<dd>優先尋找可直接沿用的型別、函式與完整流程。新增呼叫端時核對輸入、結果、錯誤及副作用；語意一致就直接呼叫。若只有一步不同，讓該步提供共同流程需要的資料。審查時可問：以後改這條共同規則，要改幾個地方？若需同步修改多份等價邏輯，應把它們收回同一個擁有者。</dd>
+<dt>範例｜角色、寵物與 NPC 在地圖上移動</dt>
+<dd>各類封包解碼後，只要都表示「某個可見物件移到指定格」，便交給同一條 scene 更新流程，依物件 ID 更新位置，再由 render 讀取。同一套視野資料、位置更新及投影可服務三種物件。只有出現對話視窗等獨有事件時才交給 npc；不必為每種物件建立轉呼叫相同流程的移動函式。</dd>
+<dt>範例｜滑鼠點地與手機觸控</dt>
+<dd>input 分別處理滑鼠點擊與觸控手勢，把有效點擊轉為畫布座標。兩條路徑共用 <code>screen_to_tile(point, camera)</code>。投影只需要座標和鏡頭資料；手機點擊容差與雙指縮放留在 input。若日後加入觸控筆，相同座標應落在相同格子，既有投影函式與測試仍適用。</dd>
+<dt>審查｜差異在哪裡決定？</dt>
+<dd>新增 is_mobile、is_pet 等參數或一串僅部分呼叫端會填的 Option 時，逐一確認它們是否屬於該函式的規則。指令種類由入口 match 分派；原版特殊欄位由對應封包解碼器轉成具名事件；狀態變更交給擁有者。只有需求確實存在多個可替換實作時才引入 trait。對空輸入、越界或無效編碼的必要檢查應留在負責驗證的函式，並測試其邊界。</dd>
+<dt>命名</dt>
+<dd>函式與模組用 snake_case，型別用 UpperCamelCase。同一規則有單一 owner；出現不同實作或確實需要替換 I/O 邊界時引入 trait。避免用 util 收納不同領域規則。</dd>
+<dt>錯誤與日誌</dt>
+<dd>輸入與連線錯誤回傳具名錯誤；由知道玩家操作的邊界映射 UI 訊息。unwrap／expect 僅用於測試或已可證明的不變條件，並交代理由。一次失敗由負責處置的邊界記錄，使用事件種類與階段，避免帳密及原始登入封包。</dd>
+<dt>同步與 async</dt>
+<dd>解析、投影與狀態轉換寫成同步函式。等待網路或計時器才引入 async。單一寫入者維持封包順序；跨 await 前釋放共享狀態鎖。任一端關閉時取消同 session 任務，關閉流程可重複呼叫。</dd>
+<dt>輸入與相容性</dt>
+<dd>配置緩衝區前驗證長度，窄化整數使用 try_from。協定新增欄位時明訂缺值行為；語意不相容時更新版本並提示舊客戶端。素材索引與圖集成組切換，避免新舊混用。</dd>
+<dt>測試與交付前檢查</dt>
+<dd>分幀測半包、黏包與無效資料；投影測縮放及格子邊界；session 測斷線與舊事件。在工作區根目錄執行 cargo fmt --check、cargo clippy、cargo test，另建置 Wasm client。變更玩家可見行為時補相應裝置與雙客戶端實測。</dd>
+</dl>
+</section>
+<section id="acceptance"><h2>功能實作與交付驗收</h2>
+<p>先對照 H:\cgrsv\AGENTS.md 及 src/net、src/protocol 的對應行為。登入選角查 char，地圖與視野查 map、object。依據正常入口追蹤指令、權威回應、狀態擁有者及可見畫面。列出可沿用的流程和要變更的模組，按當次指定範圍實作。</p>
+<ol><li>登入與選角：用既有帳號驗證角色清單、錯誤密碼重試、兩帳號狀態隔離。</li>
+<li>進入地圖：記錄樓層和座標，以原版比對地磚、遮擋、腳點與方向。替換單一素材後核對定位。</li>
+<li>同場移動：一位原版、一位網頁玩家輪流走動。驗證互見、撞牆後位置校正、離場與換圖時清除舊物件。</li>
+<li>裝置與重連：桌機滑鼠、手機觸控各走完登入到移動，測試橫直向、鍵盤開啟、斷線後重新登入，同時觀察另一位玩家看到的離場結果。</li></ol>
+<p>交付記錄列出涉及條文與實作路徑、上游版本或可辨識的測試環境、操作、預期與實際結果，以及尚未驗證的項目。根據相依方向檢查其他呼叫端與共用流程。</p>
+</section>
+<section id="review">
+<h2>開工與滾動檢討</h2><p>開工入口是根目錄 AGENTS.md。本頁保存詳細規則與模組責任，架構總覽保存跨系統流程。</p>
+
+<dl>
+<dt>每次開工</dt>
+<dd>先讀 AGENTS.md、架構總覽及本手冊，再查當次涉及的現行程式與 cgrsv 對應行為。指出資料由誰擁有、正常入口與驗收方式，之後才開始改碼。</dd>
+<dt>立即複查的觸發條件</dt>
+<dd>跨 crate 加依賴、移動狀態所有權、修改 wire／素材格式、改變登入或斷線行為時，在同次變更檢查規範與架構。若相同例外再次出現，檢查原規則是否過寬或缺少適用條件。</dd>
+<dt>固定節奏</dt>
+<dd>每次交付核對受影響條文與完整資料流。每完成一個里程碑或持續開發距上次檢討滿四週，檢查整體工作目錄、workspace 成員、各層依賴、狀態所有權、對外契約與測試。逐項標示符合、尚待實作、偏離或未驗證，附程式路徑及測試證據。以直接讀檔、搜尋、編譯和測試進行。</dd>
+<dt>留存與同步</dt>
+<dd>在 AGENTS.md 的檢討紀錄留下日期、證據、差異與下次檢查點。紀錄觀察與提出修訂分開處理。</dd>
+<dt>遇阻先停，修訂須經使用者許可</dt>
+<dd>遇到窒礙難行、規格有歧義或現行程式與條文衝突，立即停止該項工作並提出討論。說明卡住的操作、涉及條文、程式證據、依現有規格修正實作的可行性，以及修改規格的方案與影響。等待使用者明確決定。取得具體修訂許可後，才依許可範圍更新主規格、入口與總覽，記錄決定並按核准方案續作。即使定期檢討發現規格落後，也須遵循此程序。</dd>
+<dt>Git 操作授權</dt>
+<dd>只有使用者明確要求提交才允許任何 Git 操作。此限制涵蓋唯讀查詢、寫入操作以及透過外掛、IDE、腳本或發佈工具間接呼叫 Git。每次提交指令只授權該次提交所需的操作；推送或改寫歷史等額外動作須另獲明確要求。完成工作、提出審查或同意修訂規格均不構成提交授權。</dd>
+</dl>
+</section>
+<a href="index.html">回架構總覽</a></main></body></html>
